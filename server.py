@@ -154,6 +154,9 @@ except Exception:
     pass
 
 PORT = int(os.environ.get("WVC_PORT", "30001"))
+APP_VERSION = "3.2.0"
+SHARE_DIR_NAME = "WebVideoCast_Studio_v3.2"
+SHARE_ZIP_NAME = f"{SHARE_DIR_NAME}_Share.zip"
 IS_FROZEN = getattr(sys, "frozen", False)
 BUNDLE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)).resolve()
 BASE_DIR = Path(sys.executable).parent.resolve() if IS_FROZEN else Path(__file__).parent.resolve()
@@ -173,7 +176,7 @@ async def _app_lifespan(app_instance: FastAPI):
         await close_shared_http_client()
 
 
-app = FastAPI(title="WebVideoCast PC Studio", version="3.0.0", lifespan=_app_lifespan)
+app = FastAPI(title="WebVideoCast PC Studio", version=APP_VERSION, lifespan=_app_lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -211,7 +214,7 @@ from collections import OrderedDict
 _SHARED_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
 
 
-def get_shared_http_client() -> httpx.AsyncClient:
+async def get_shared_http_client() -> httpx.AsyncClient:
     global _SHARED_HTTP_CLIENT
     if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
         _SHARED_HTTP_CLIENT = httpx.AsyncClient(
@@ -314,10 +317,12 @@ class CastState:
         self.skip_outro_sec: int = 0
         self.sponsorblock_enabled: bool = True
         self.saved_playlists: Dict[str, List[Dict[str, Any]]] = {}
+        self.personal_playlists: Dict[str, Dict[str, Any]] = {}
         self.last_yt_query: str = ""
         self.last_yt_results: List[Dict[str, Any]] = []
         self.preferred_height: int = 1080
         self.last_auto_next_ts: float = 0.0
+        self.private_queue: Optional[Dict[str, Any]] = None
         self.max_position_reached: float = 0.0
         self.sniffing_yt_urls: set = set()
         self.yt_stream_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -456,6 +461,7 @@ class CastState:
             if pf.exists():
                 data = json.loads(pf.read_text(encoding="utf-8"))
                 self.saved_playlists = data.get("saved_playlists") or {}
+                self.personal_playlists = data.get("personal_playlists") or {}
                 self.loop_mode = data.get("loop_mode") or "all"
                 self.auto_next_enabled = bool(data.get("auto_next_enabled", True))
                 self.skip_intro_sec = max(0, int(data.get("skip_intro_sec") or 0))
@@ -477,7 +483,7 @@ class CastState:
         except Exception:
             pass
 
-    def save_playlists_to_disk(self):
+    def save_playlists_to_disk(self, *, raise_on_error: bool = False):
         try:
             clean_q = [
                 {k: v for k, v in ep.items() if k != "cached_streams"}
@@ -487,8 +493,10 @@ class CastState:
                 name: [{k: v for k, v in ep.items() if k != "cached_streams"} for ep in items]
                 for name, items in self.saved_playlists.items()
             }
-            self._playlists_file().write_text(
-                json.dumps(
+            path = self._playlists_file()
+            pending = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+            try:
+                pending.write_text(json.dumps(
                     {
                         "loop_mode": self.loop_mode,
                         "auto_next_enabled": self.auto_next_enabled,
@@ -499,16 +507,19 @@ class CastState:
                         "buffer_config": self.buffer_config,
                         "last_queue": clean_q,
                         "saved_playlists": clean_saved,
+                        "personal_playlists": self.personal_playlists,
                         "last_yt_query": self.last_yt_query,
                         "last_yt_results": self.last_yt_results[:25],
                     },
                     ensure_ascii=False,
                     indent=2,
-                ),
-                encoding="utf-8",
-            )
+                ), encoding="utf-8")
+                pending.replace(path)
+            finally:
+                pending.unlink(missing_ok=True)
         except Exception:
-            pass
+            if raise_on_error:
+                raise
 
     def get_active_tvs(self) -> List[Dict[str, Any]]:
         now = time.time()
@@ -583,7 +594,17 @@ async def trigger_auto_next_if_ready(reason: str = ""):
       - Advances to `state.current_episode_index + 1` if there is a next item.
       - Or if at the end of the playlist and `state.loop_mode == "all"`, wraps back to index `0` (Nghe/Xem đi nghe lại)!
     """
-    if (time.time() - state.last_auto_next_ts) <= 12.0:
+    if not state.current_media.get("url") or (time.time() - state.last_auto_next_ts) <= 12.0:
+        return
+    if state.private_queue is not None:
+        queue = state.private_queue
+        if (
+            state.current_media.get(queue["kind"]) and not queue["busy"] and not queue["exhausted"]
+            and queue["index"] + 1 < len(queue["entries"])
+        ):
+            state.last_auto_next_ts = time.time()
+            queue["busy"] = True
+            asyncio.create_task(play_private_queue_track(queue, queue["index"] + 1, skip_unavailable=True))
         return
     if not state.episodes:
         return
@@ -932,6 +953,9 @@ async def wvc_play_next_notification(request: Request):
     client_ip = request.client.host if request.client else "TV"
     cid = request.headers.get("client-id") or f"tv-{client_ip}"
     await state.register_wvc_tv(cid, client_ip)
+    if state.private_queue is not None:
+        await move_private_queue(1)
+        return JSONResponse({"status": "ok"})
     if state.episodes:
         nxt = (state.current_episode_index + 1) if state.current_episode_index < len(state.episodes) - 1 else (0 if state.loop_mode == "all" else -1)
         if nxt >= 0:
@@ -945,6 +969,9 @@ async def wvc_play_prev_notification(request: Request):
     client_ip = request.client.host if request.client else "TV"
     cid = request.headers.get("client-id") or f"tv-{client_ip}"
     await state.register_wvc_tv(cid, client_ip)
+    if state.private_queue is not None:
+        await move_private_queue(-1)
+        return JSONResponse({"status": "ok"})
     if state.episodes:
         prv = (state.current_episode_index - 1) if state.current_episode_index > 0 else (len(state.episodes) - 1 if state.loop_mode == "all" else -1)
         if prv >= 0:
@@ -1208,7 +1235,7 @@ async def get_or_fetch_hls_segment(
         state.hls_cache_misses += 1
 
     inflight = state.hls_inflight_tasks.get(target_url)
-    if inflight is not None and not inflight.done():
+    if inflight is not None:
         try:
             return await asyncio.shield(inflight)
         except Exception:
@@ -1301,6 +1328,16 @@ def trigger_hls_readahead(current_url: str):
 
 
 def rewrite_m3u8_content(content: str, base_url: str, headers: Dict[str, str], host_base: str) -> str:
+    for line in content.splitlines():
+        tag = line.lstrip()
+        if tag.startswith(("#EXT-X-KEY:", "#EXT-X-SESSION-KEY:")):
+            key_uri = re.search(r'[:,]\s*URI="([^"]+)"', tag)
+            if key_uri and "%%CHOPHIM_KEY%%" in urllib.parse.unquote(key_uri.group(1)):
+                raise HTTPException(
+                    status_code=502,
+                    detail="Nguồn phát HLS chưa cung cấp URL khóa giải mã. Hãy chọn nguồn phát khác.",
+                )
+
     lines = content.splitlines()
     out_lines = []
     expect_variant_m3u8 = False
@@ -1395,7 +1432,7 @@ def rewrite_m3u8_content(content: str, base_url: str, headers: Dict[str, str], h
     return "\n".join(out_lines)
 
 
-@app.get("/proxy/segment.ts")
+@app.api_route("/proxy/segment.ts", methods=["GET", "HEAD"])
 async def proxy_hls_segment(request: Request, token: str):
     """
     Smart RAM-Cached + Read-Ahead Pre-fetched HLS Segment Proxy (.ts / .m4s / disguised .png/.jpg/.html).
@@ -1425,9 +1462,9 @@ async def proxy_hls_segment(request: Request, token: str):
 
     status_code, clean_bytes = await get_or_fetch_hls_segment(target_url, req_headers, is_prefetch=False)
     return Response(
-        content=clean_bytes,
+        content=b"" if request.method == "HEAD" else clean_bytes,
         status_code=status_code,
-        media_type="video/mp2t",
+        media_type="video/mp4" if urllib.parse.urlsplit(target_url).path.lower().endswith(".m4s") else "video/mp2t",
         headers={
             "Access-Control-Allow-Origin": "*",
             "Access-Control-Allow-Private-Network": "true",
@@ -1524,9 +1561,20 @@ async def proxy_stream(
             if parsed_ref.scheme and parsed_ref.netloc:
                 req_headers["Origin"] = f"{parsed_ref.scheme}://{parsed_ref.netloc}"
         try:
-            _, _, raw_bytes, final_url = await fetch_url_universal(target_url, headers=req_headers, timeout=20.0)
+            upstream_status, upstream_headers, raw_bytes, final_url = await fetch_url_universal(
+                target_url, headers=req_headers, timeout=20.0
+            )
         except Exception as e:
             raise HTTPException(status_code=502, detail=f"Upstream M3U8 fetch error: {e}")
+
+        if not 200 <= upstream_status < 300:
+            raise HTTPException(
+                status_code=upstream_status if 400 <= upstream_status < 500 else 502,
+                detail=f"Nguồn phát HLS trả về HTTP {upstream_status}.",
+            )
+        content_type = upstream_headers.get("content-type", "").lower()
+        if "text/html" in content_type and raw_bytes.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+            raise HTTPException(status_code=502, detail="Nguồn phát HLS trả về trang HTML.")
 
         text = raw_bytes.decode("utf-8", errors="replace")
         text = decrypt_enc_aesgcm_m3u8_if_needed(text, final_url, req_headers.get("Referer", ""))
@@ -2453,6 +2501,9 @@ def unwrap_and_clean_stream_url(raw_url: str) -> Tuple[Optional[str], Dict[str, 
     if not raw_url:
         return None, {}
     raw_url = raw_url.strip()
+    if is_chophim_mirror(raw_url):
+        # The mirror's src points at the raw playlist, which still has an unresolved key URI.
+        return raw_url, {}
     low = raw_url.lower()
 
     hints: Dict[str, Any] = {}
@@ -3260,13 +3311,66 @@ def extract_youtube_watch_url(raw_url: str, page_url: str = "", referer: str = "
     for candidate in (raw_url, page_url, referer):
         if not candidate:
             continue
+        # Accept URLs copied with Markdown punctuation escapes.
+        candidate = re.sub(r"\\([:.&])", r"\1", candidate)
         m = re.search(
-            r"(?:youtube\.com/(?:watch\?.*?v=|shorts/|embed/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})",
+            r"^(?:https?://)?(?:(?:[A-Za-z0-9-]+\.)*youtube\.com/(?:watch\?(?:[^#]*?&)?v=|shorts/|embed/|live/)|(?:www\.)?youtu\.be/)([A-Za-z0-9_-]{11})(?=[/?&#]|$)",
             candidate,
+            re.IGNORECASE,
         )
         if m:
             return f"https://www.youtube.com/watch?v={m.group(1)}"
     return None
+
+
+def get_youtube_mix_url(url: str) -> Optional[str]:
+    url = re.sub(r"\\([:.&])", r"\1", url.strip().strip('"'))
+    try:
+        parsed = urllib.parse.urlsplit(url if "://" in url else f"https://{url}")
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https"):
+        return None
+    mix_id = urllib.parse.parse_qs(parsed.query).get("list", [""])[0]
+    if not re.fullmatch(r"RD[A-Za-z0-9_-]+", mix_id):
+        return None
+
+    watch_url = extract_youtube_watch_url(url)
+    if not watch_url:
+        host = parsed.hostname or ""
+        if parsed.path.rstrip("/") != "/playlist" or not (host == "youtube.com" or host.endswith(".youtube.com")):
+            return None
+        # Shared video Mix links carry the seed video ID as the suffix of the list ID.
+        seed = re.fullmatch(r"RD([A-Za-z0-9_-]{11})", mix_id)
+        if not seed:
+            return f"https://www.youtube.com/playlist?list={mix_id}"
+        watch_url = f"https://www.youtube.com/watch?v={seed.group(1)}"
+    return f"{watch_url}&list={mix_id}&start_radio=1"
+
+
+def load_youtube_mix(url: str) -> List[Dict[str, str]]:
+    import yt_dlp
+
+    options = {
+        "extract_flat": True,
+        "noplaylist": False,
+        "skip_download": True,
+        "socket_timeout": 10,
+        "quiet": True,
+        "logger": _SilentYtdlpLogger(),
+    }
+    with yt_dlp.YoutubeDL(options) as ydl:
+        info = ydl.extract_info(url, download=False)
+        entries = (info or {}).get("entries") or []
+        tracks = {}
+        for entry in entries:
+            if entry and re.fullmatch(r"[A-Za-z0-9_-]{11}", entry.get("id") or ""):
+                video_id = entry["id"]
+                tracks.setdefault(video_id, {
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "title": entry.get("title") or video_id,
+                })
+    return list(tracks.values())
 
 
 class _SilentYtdlpLogger:
@@ -3671,6 +3775,29 @@ def _parse_label_resolution(label: str) -> Tuple[int, int]:
     return 0, 0
 
 
+def uses_unfiltered_player_requests(url: str) -> bool:
+    host = urllib.parse.urlparse(url).hostname or ""
+    return any(host == domain or host.endswith("." + domain) for domain in ("cobephim.art", "streamc.xyz"))
+
+
+def is_chophim_mirror(url: str) -> bool:
+    parsed = urllib.parse.urlsplit(url)
+    return bool(
+        parsed.hostname
+        and parsed.hostname.endswith(".darkbytes.xyz")
+        and re.fullmatch(r"/embed/chophim/mirror/\d+\.m3u8", parsed.path)
+    )
+
+
+def is_cobephim_page(url: str) -> bool:
+    return urllib.parse.urlsplit(url).hostname in ("cobephim.rest", "www.cobephim.rest")
+
+
+def is_cobephim_player_request(page_url: str, request_url: str) -> bool:
+    request_host = urllib.parse.urlsplit(request_url).hostname or ""
+    return is_cobephim_page(page_url) and request_host.endswith(".darkbytes.xyz")
+
+
 async def _launch_playwright_chromium(p, headless: bool = True, args: Optional[List[str]] = None):
     """
     Launches Playwright Chromium if installed; otherwise automatically falls back to system
@@ -3711,7 +3838,7 @@ async def sniff_with_playwright(
     - Executes `UNIVERSAL_DOM_EPISODE_EXTRACTOR_JS` + JSON API episode expansion so SPA/React/Next.js sites
       (like cobephim.icu, rophim, etc.) yield their full multi-episode playlist universally!
     """
-    from playwright.async_api import async_playwright
+    from playwright.async_api import TimeoutError as PlaywrightTimeoutError, async_playwright
 
     found: List[Dict[str, Any]] = []
     seen = set()
@@ -3777,6 +3904,7 @@ async def sniff_with_playwright(
                 })
 
         wrapper_origin_url = ""
+        allow_player_requests = uses_unfiltered_player_requests(url)
         if is_embed_iframe:
             ref_parsed = urllib.parse.urlparse(custom_referer or url)
             wrapper_origin_url = f"https://{ref_parsed.netloc or 'hhpanda.st'}/__wvc_embed__"
@@ -3808,7 +3936,7 @@ async def sniff_with_playwright(
                     await wrapper_only_route(route)
                     return
                 # 1. Block gambling ads, VAST prerolls, popup scripts & embed anti-direct redirects (`abyss.to`)
-                if any(bad in low_u for bad in ("333xbet", "video888.mp4", "player-ads.xml", "1s_blank.mp4", "decafeligiblyhad.com", "fuckadblock", "popads", "abyss.to", "darkbytes.xyz")):
+                if not allow_player_requests and not is_cobephim_player_request(custom_referer or url, r_url) and any(bad in low_u for bad in ("333xbet", "video888.mp4", "player-ads.xml", "1s_blank.mp4", "decafeligiblyhad.com", "fuckadblock", "popads", "abyss.to", "darkbytes.xyz")):
                     await route.abort()
                     return
                 # 2. Auto-rewrite /tvc?id= ad wrapper to /play?id=
@@ -3909,8 +4037,20 @@ async def sniff_with_playwright(
                 await page.goto(wrapper_origin_url, wait_until="domcontentloaded", timeout=15000)
                 await page.wait_for_timeout(4200)
             else:
-                await page.goto(url, referer=custom_referer or url, wait_until="domcontentloaded", timeout=15000)
-                await page.wait_for_timeout(2500)
+                referer = custom_referer or (None if is_cobephim_page(url) else url)
+                await page.goto(url, referer=referer, wait_until="domcontentloaded", timeout=15000)
+                if is_cobephim_page(url):
+                    try:
+                        if not any(is_chophim_mirror(item["url"]) for item in found):
+                            await page.wait_for_event(
+                                "response",
+                                predicate=lambda response: response.ok and is_chophim_mirror(response.url),
+                                timeout=10000,
+                            )
+                    except PlaywrightTimeoutError:
+                        pass
+                else:
+                    await page.wait_for_timeout(2500)
                 try:
                     raw_dom_eps = await page.evaluate(UNIVERSAL_DOM_EPISODE_EXTRACTOR_JS)
                     if isinstance(raw_dom_eps, list) and raw_dom_eps:
@@ -4102,7 +4242,8 @@ async def open_interactive_wvc_browser(payload: Dict[str, Any]):
                         req = route.request
                         r_url = req.url
                         low_u = r_url.lower()
-                        if any(bad in low_u for bad in ("333xbet", "video888.mp4", "player-ads.xml", "1s_blank.mp4", "decafeligiblyhad.com", "fuckadblock", "popads", "darkbytes.xyz")):
+                        active_url = page.url if page.url != "about:blank" else start_url
+                        if not uses_unfiltered_player_requests(active_url) and not is_cobephim_player_request(active_url, r_url) and any(bad in low_u for bad in ("333xbet", "video888.mp4", "player-ads.xml", "1s_blank.mp4", "decafeligiblyhad.com", "fuckadblock", "popads", "darkbytes.xyz")):
                             await route.abort()
                             return
                         if "/tvc?id=" in r_url:
@@ -4355,6 +4496,7 @@ async def extract_video_streams(payload: Dict[str, Any]):
     url, hints = unwrap_and_clean_stream_url(raw_input_url)
     if not url:
         url = raw_input_url
+    url = extract_youtube_watch_url(url) or url
 
     results: List[Dict[str, Any]] = []
     all_subtitles: List[Dict[str, Any]] = []
@@ -4431,7 +4573,9 @@ async def extract_video_streams(payload: Dict[str, Any]):
     # If static HTML returned 0 streams OR 0 episodes on a movie page (like cobephim.icu / rophim where
     # <div id="episodes-list"> is hydrated client-side via API), run Playwright Universal DOM Sibling Clustering!
     is_yt_url = ("youtube.com" in url.lower() or "youtu.be" in url.lower())
-    need_pw_streams = (not results and deep_browser and not js_iframes and not is_yt_url)
+    need_pw_streams = (
+        not results and deep_browser and not js_iframes and not is_yt_url
+    ) or is_cobephim_page(url)
     need_pw_episodes = (update_playlist and not episodes and not is_yt_url)
     if need_pw_streams or need_pw_episodes:
         try:
@@ -4454,6 +4598,7 @@ async def extract_video_streams(payload: Dict[str, Any]):
             pass
 
     enriched = await enrich_and_expand_streams(results)
+    enriched.sort(key=lambda stream: not is_chophim_mirror(stream["url"]))
     for st in enriched:
         for s in st.get("subtitles") or []:
             if not any(x["url"] == s["url"] for x in all_subtitles):
@@ -4682,10 +4827,17 @@ async def api_playlist_move(payload: Dict[str, Any]):
 
 @app.post("/api/playlist/clear")
 async def api_playlist_clear():
+    stop_shared_playback = bool(
+        state.private_queue is None
+        and state.current_media.get("from_episode_playlist")
+        and state.current_media.get("url")
+    )
     state.episodes = []
     state.current_episode_index = -1
+    if stop_shared_playback:
+        await stop_now_playing()
     await _broadcast_playlist_state()
-    return {"status": "ok"}
+    return {"status": "ok", "media": state.current_media}
 
 
 @app.post("/api/playlist/loop")
@@ -4765,17 +4917,25 @@ async def play_episode_by_index(ep_index: int) -> Dict[str, Any]:
     if not (0 <= ep_index < len(state.episodes)):
         raise HTTPException(status_code=404, detail="Không có tập phim ở vị trí này!")
 
+    ep = state.episodes[ep_index]
     state.current_episode_index = ep_index
     await _broadcast_playlist_state()
-    ep = state.episodes[ep_index]
 
+    payload = await episode_cast_payload(ep)
+    current = state.current_episode_index
+    if not 0 <= current < len(state.episodes) or state.episodes[current] is not ep:
+        return {"status": "cancelled"}
+    return await cast_to_tv(payload)
+
+
+async def episode_cast_payload(ep: Dict[str, Any]) -> Dict[str, Any]:
     if ep.get("is_local"):
-        return await cast_to_tv({
+        return {
             "url": ep["url"],
             "title": ep["name"],
             "use_proxy": True,
             "from_episode_playlist": True,
-        })
+        }
 
     streams = ep.get("cached_streams")
     if not streams:
@@ -4798,7 +4958,7 @@ async def play_episode_by_index(ep_index: int) -> Dict[str, Any]:
         reverse=True,
     )[0]
 
-    return await cast_to_tv({
+    return {
         "url": best_st["url"],
         "title": ep.get("name") or best_st.get("title"),
         "type": best_st.get("type"),
@@ -4808,7 +4968,7 @@ async def play_episode_by_index(ep_index: int) -> Dict[str, Any]:
         "height": best_st.get("height"),
         "use_proxy": True,
         "from_episode_playlist": True,
-    })
+    }
 
 
 @app.post("/api/episodes/play")
@@ -4816,6 +4976,8 @@ async def api_play_episode(payload: Dict[str, Any]):
     if "index" in payload and payload["index"] is not None:
         target_idx = int(payload["index"])
     elif "delta" in payload and payload["delta"] is not None:
+        if state.private_queue is not None:
+            return await move_private_queue(int(payload["delta"]))
         target_idx = state.current_episode_index + int(payload["delta"])
         if state.episodes and state.loop_mode == "all":
             target_idx = target_idx % len(state.episodes)
@@ -4925,6 +5087,11 @@ async def get_server_info():
 @app.get("/api/export-share-zip")
 async def export_clean_share_zip():
     import zipfile
+    bundled_zip = BUNDLE_DIR / SHARE_ZIP_NAME
+    if IS_FROZEN:
+        if not bundled_zip.is_file():
+            raise HTTPException(status_code=404, detail="Bản này không có gói ZIP chia sẻ.")
+        return FileResponse(bundled_zip, media_type="application/zip", filename=SHARE_ZIP_NAME)
     share_files = [
         "server.py",
         "requirements.txt",
@@ -4939,16 +5106,16 @@ async def export_clean_share_zip():
         "chrome_extension/popup.html",
         "chrome_extension/popup.js",
     ]
-    out_zip = BASE_DIR / "WebVideoCast_Studio_v3.0_Share.zip"
+    out_zip = BASE_DIR / SHARE_ZIP_NAME
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:
         for rel in share_files:
             fp = BASE_DIR / rel
             if fp.exists():
-                zf.write(fp, arcname=f"WebVideoCast_Studio_v3.0/{rel}")
+                zf.write(fp, arcname=f"{SHARE_DIR_NAME}/{rel}")
     return FileResponse(
         path=str(out_zip),
         media_type="application/zip",
-        filename="WebVideoCast_Studio_v3.0_Share.zip",
+        filename=SHARE_ZIP_NAME,
     )
 
 
@@ -5006,6 +5173,338 @@ async def _prewarm_hls_playlist_bg(raw_m3u8_url: str, custom_headers: Dict[str, 
 
 @app.post("/api/cast")
 async def cast_to_tv(payload: Dict[str, Any]):
+    mix_url = get_youtube_mix_url(payload.get("url") or "")
+    if not mix_url:
+        return await _cast_to_tv(payload)
+
+    return await start_private_queue("youtube_mix", [], payload, mix_url=mix_url)
+
+
+@app.post("/api/session-playlist/play")
+async def play_session_playlist(payload: Dict[str, Any]):
+    items = payload.get("items")
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400, detail="Hãy thêm bài vào playlist tạm.")
+    entries = []
+    for item in items:
+        raw_url = item.get("url") if isinstance(item, dict) else None
+        url = extract_youtube_watch_url(raw_url.strip()) if isinstance(raw_url, str) else None
+        if not url:
+            raise HTTPException(status_code=400, detail=f"Bài #{len(entries) + 1} cần một link video YouTube.")
+        title = item.get("title")
+        entries.append({"url": url, "title": title.strip() if isinstance(title, str) else ""})
+    return await start_private_queue("session_playlist", entries, payload)
+
+
+@app.get("/api/personal-playlists")
+async def list_personal_playlists():
+    return {"playlists": state.personal_playlists}
+
+
+def save_personal_playlists(playlists: Dict[str, Dict[str, Any]]):
+    previous = state.personal_playlists
+    state.personal_playlists = playlists
+    try:
+        state.save_playlists_to_disk(raise_on_error=True)
+    except OSError as exc:
+        state.personal_playlists = previous
+        raise HTTPException(status_code=500, detail="Không lưu được playlist trên máy chủ.") from exc
+
+
+def get_personal_playlist(playlist_id: str) -> Dict[str, Any]:
+    playlist = state.personal_playlists.get(playlist_id)
+    if playlist is None:
+        raise HTTPException(status_code=404, detail="Playlist này không còn tồn tại.")
+    return playlist
+
+
+def personal_playlist_track(item: Dict[str, Any]) -> Dict[str, Any]:
+    raw_url = item.get("url")
+    if not isinstance(raw_url, str) or not raw_url.strip():
+        raise HTTPException(status_code=400, detail="Bài này không có link để lưu.")
+    raw_url = raw_url.strip()
+    local = bool(item.get("is_local")) and bool(re.match(r"^[a-zA-Z]:[\\/]", raw_url))
+    url = extract_youtube_watch_url(raw_url)
+    if not url and not local:
+        try:
+            parsed = urllib.parse.urlsplit(raw_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Link của bài này không hợp lệ.") from exc
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or get_youtube_mix_url(raw_url):
+            raise HTTPException(status_code=400, detail="Hãy chọn link của một bài cụ thể.")
+    title = item.get("title")
+    return {
+        "id": uuid.uuid4().hex,
+        "url": url or raw_url,
+        "title": title.strip() if isinstance(title, str) and title.strip() else raw_url,
+        "is_local": local,
+    }
+
+
+@app.post("/api/personal-playlists")
+async def create_personal_playlist(payload: Dict[str, Any]):
+    name = payload.get("name")
+    if not isinstance(name, str) or not name.strip():
+        raise HTTPException(status_code=400, detail="Hãy nhập tên playlist.")
+    items = payload.get("items", [])
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise HTTPException(status_code=400, detail="Danh sách bài không hợp lệ.")
+    playlist_id = uuid.uuid4().hex
+    playlist = {"name": name.strip(), "items": [personal_playlist_track(item) for item in items]}
+    save_personal_playlists({**state.personal_playlists, playlist_id: playlist})
+    return {"id": playlist_id, **playlist}
+
+
+@app.post("/api/personal-playlists/{playlist_id}/items")
+async def add_personal_playlist_items(playlist_id: str, payload: Dict[str, Any]):
+    playlist = get_personal_playlist(playlist_id)
+    items = payload.get("items")
+    if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):
+        raise HTTPException(status_code=400, detail="Hãy chọn bài để thêm.")
+    updated = {**playlist, "items": [*playlist["items"], *(personal_playlist_track(item) for item in items)]}
+    save_personal_playlists({**state.personal_playlists, playlist_id: updated})
+    return updated
+
+
+@app.post("/api/personal-playlists/{playlist_id}/edit-item")
+async def edit_personal_playlist_item(playlist_id: str, payload: Dict[str, Any]):
+    playlist = get_personal_playlist(playlist_id)
+    items = list(playlist["items"])
+    index = next((idx for idx, item in enumerate(items) if item["id"] == payload.get("id")), -1)
+    if index < 0:
+        raise HTTPException(status_code=404, detail="Bài này không còn trong playlist.")
+    action = payload.get("action")
+    if action == "remove":
+        items.pop(index)
+    elif action in ("up", "down"):
+        target = index + (-1 if action == "up" else 1)
+        if 0 <= target < len(items):
+            items[index], items[target] = items[target], items[index]
+    else:
+        raise HTTPException(status_code=400, detail="Thao tác không hợp lệ.")
+    updated = {**playlist, "items": items}
+    save_personal_playlists({**state.personal_playlists, playlist_id: updated})
+    return updated
+
+
+@app.delete("/api/personal-playlists/{playlist_id}")
+async def delete_personal_playlist(playlist_id: str):
+    get_personal_playlist(playlist_id)
+    save_personal_playlists({key: value for key, value in state.personal_playlists.items() if key != playlist_id})
+    return {"status": "ok"}
+
+
+@app.post("/api/personal-playlists/{playlist_id}/play")
+async def play_personal_playlist(playlist_id: str, payload: Dict[str, Any]):
+    playlist = get_personal_playlist(playlist_id)
+    if not playlist["items"]:
+        raise HTTPException(status_code=400, detail="Hãy thêm bài vào playlist trước khi phát.")
+    return await start_private_queue("personal_playlist", [dict(item) for item in playlist["items"]], payload, label=playlist["name"])
+
+
+async def start_private_queue(
+    kind: str, entries: List[Dict[str, Any]], options: Dict[str, Any], *,
+    mix_url: Optional[str] = None, label: Optional[str] = None,
+):
+    from yt_dlp.utils import DownloadError
+
+    previous = state.private_queue
+    queue = {
+        "id": uuid.uuid4().hex,
+        "kind": kind,
+        "label": label,
+        "entries": entries,
+        "index": -1,
+        "busy": True,
+        "exhausted": False,
+        "options": {
+            "use_proxy": options.get("use_proxy", True),
+            "dlna_location": options.get("dlna_location"),
+        },
+    }
+    state.private_queue = queue
+    try:
+        if mix_url:
+            try:
+                queue["entries"] = await asyncio.to_thread(load_youtube_mix, mix_url)
+            except DownloadError as exc:
+                raise HTTPException(status_code=502, detail="Không tải được danh sách YouTube Mix.") from exc
+            if not queue["entries"]:
+                raise HTTPException(status_code=404, detail="YouTube Mix không có bài nào để phát.")
+        return await play_private_queue_track(queue, 0)
+    finally:
+        if state.private_queue is queue and queue["index"] < 0:
+            state.private_queue = previous if previous and previous["index"] >= 0 else None
+
+
+async def play_private_queue_track(queue: Dict[str, Any], index: int, skip_unavailable: bool = False):
+    from yt_dlp.utils import DownloadError
+
+    try:
+        while state.private_queue is queue and index < len(queue["entries"]):
+            try:
+                entry = queue["entries"][index]
+                track = {"url": entry["url"], "title": entry.get("title")}
+                if queue["kind"] == "personal_playlist" and not extract_youtube_watch_url(track["url"]):
+                    track = await episode_cast_payload({**entry, "name": track["title"]})
+                return await _cast_to_tv(
+                    {**track, **queue["options"]},
+                    queue=queue, queue_index=index,
+                )
+            except (DownloadError, HTTPException) as exc:
+                if isinstance(exc, HTTPException) and exc.status_code not in (400, 404):
+                    if exc.status_code == 409 and skip_unavailable:
+                        return {"status": "cancelled"}
+                    raise
+                if not skip_unavailable:
+                    raise HTTPException(status_code=502, detail=f"Không phát được bài #{index + 1} trong danh sách.") from exc
+                print(f"[PRIVATE QUEUE] Bỏ qua bài #{index + 1}: {exc}", flush=True)
+                index += 1
+        if state.private_queue is queue:
+            queue["exhausted"] = True
+        elif not skip_unavailable:
+            raise HTTPException(status_code=409, detail="Phiên phát đã kết thúc.")
+        return {"status": "ok"}
+    finally:
+        queue["busy"] = False
+
+
+async def move_private_queue(delta: int):
+    queue = state.private_queue
+    if queue is None or queue["busy"] or queue["index"] < 0:
+        return {"status": "ok"}
+    index = queue["index"] + delta
+    if not 0 <= index < len(queue["entries"]):
+        return {"status": "ok"}
+    queue["busy"] = True
+    state.last_auto_next_ts = time.time()
+    return await play_private_queue_track(queue, index)
+
+
+@app.get("/api/now-playing/queue")
+async def get_now_playing_queue():
+    from hashlib import sha256
+
+    queue = state.private_queue
+    if queue is not None:
+        kind = queue["kind"]
+        entries = queue["entries"]
+        current_index = queue["index"]
+    else:
+        kind = "shared"
+        entries = state.episodes
+        current_index = state.current_episode_index if (
+            state.current_media.get("url") and state.current_media.get("from_episode_playlist")
+        ) else -1
+    tracks = [(entry.get("name") or entry.get("title") or entry.get("url"), entry.get("url")) for entry in entries]
+    version = sha256(repr((kind, queue["id"] if queue else None, tracks)).encode()).hexdigest()
+    return {
+        "kind": kind,
+        "label": queue.get("label") if queue else None,
+        "version": version,
+        "index": current_index,
+        "busy": bool(queue and queue["busy"]),
+        "items": [
+            {"title": title, "url": url, "is_local": bool(entry.get("is_local"))}
+            for (title, url), entry in zip(tracks, entries)
+        ],
+    }
+
+
+@app.post("/api/now-playing/queue")
+async def change_now_playing_queue(payload: Dict[str, Any]):
+    snapshot = await get_now_playing_queue()
+    if payload.get("version") != snapshot["version"] or snapshot["busy"]:
+        raise HTTPException(status_code=409, detail="Danh sách vừa thay đổi hoặc đang chuyển bài. Anh thử lại nhé.")
+    action = payload.get("action")
+    if action == "clear":
+        if snapshot["kind"] == "shared":
+            await api_playlist_clear()
+        else:
+            await delete_private_queue(snapshot["kind"])
+        return await get_now_playing_queue()
+
+    index = payload.get("index")
+    if type(index) is not int or not 0 <= index < len(snapshot["items"]):
+        raise HTTPException(status_code=400, detail="Bài này không còn trong danh sách.")
+    if action not in ("play", "remove"):
+        raise HTTPException(status_code=400, detail="Chọn phát hoặc bỏ bài.")
+
+    queue = state.private_queue
+    if queue is not None:
+        if action == "play":
+            queue["busy"] = True
+            state.last_auto_next_ts = time.time()
+            await play_private_queue_track(queue, index)
+        else:
+            await remove_private_queue_track(queue, index)
+    elif action == "play":
+        await api_play_episode({"index": index})
+    else:
+        media = state.current_media
+        await api_playlist_remove({"index": index})
+        if index == snapshot["index"] and state.current_media is media and state.private_queue is None:
+            await stop_now_playing()
+            if index < len(state.episodes):
+                await api_play_episode({"index": index})
+    return await get_now_playing_queue()
+
+
+async def remove_private_queue_track(queue: Dict[str, Any], index: int):
+    entries = queue["entries"]
+    current = queue["index"]
+    entries.pop(index)
+    queue["exhausted"] = False
+    if index == current:
+        queue["index"] = -1
+        queue["busy"] = index < len(entries)
+        set_private_queue_media(queue)
+        await stop_now_playing()
+        if queue["busy"]:
+            await play_private_queue_track(queue, index, skip_unavailable=True)
+        return
+    if index < current:
+        queue["index"] -= 1
+    set_private_queue_media(queue)
+    await state.broadcast_to_pcs({"action": "media_updated", "media": state.current_media})
+
+
+async def stop_now_playing():
+    state.current_media.pop("from_episode_playlist", None)
+    await remote_control_tv({"command": "stop"})
+    await state.broadcast_to_pcs({"action": "media_updated", "media": state.current_media})
+
+
+@app.delete("/api/youtube/mix")
+async def delete_youtube_mix():
+    return await delete_private_queue("youtube_mix")
+
+
+@app.delete("/api/session-playlist")
+async def delete_session_playlist():
+    return await delete_private_queue("session_playlist")
+
+
+@app.delete("/api/now-playing/personal-playlist")
+async def stop_personal_playlist():
+    return await delete_private_queue("personal_playlist")
+
+
+def set_private_queue_media(queue: Dict[str, Any]):
+    state.current_media[queue["kind"]] = {
+        "index": queue["index"], "count": len(queue["entries"]), "label": queue["label"],
+    }
+
+
+async def delete_private_queue(kind: str):
+    if state.private_queue and state.private_queue["kind"] == kind:
+        state.private_queue = None
+    if state.current_media.pop(kind, None):
+        await stop_now_playing()
+    return {"status": "ok", "media": state.current_media}
+
+
+async def _cast_to_tv(payload: Dict[str, Any], queue: Optional[Dict[str, Any]] = None, queue_index: int = -1):
     raw_url = (payload.get("url") or "").strip().strip('"')
     if not raw_url:
         raise HTTPException(status_code=400, detail="Thiếu URL video để phát!")
@@ -5019,7 +5518,7 @@ async def cast_to_tv(payload: Dict[str, Any]):
             payload["title"] = local_info["name"]
         if not payload.get("subtitles") and local_info.get("subtitles"):
             payload["subtitles"] = local_info["subtitles"]
-        if not payload.get("from_episode_playlist"):
+        if queue is None and not payload.get("from_episode_playlist"):
             folder_eps = build_local_folder_episodes(p_obj)
             if folder_eps:
                 state.episodes = folder_eps
@@ -5069,13 +5568,6 @@ async def cast_to_tv(payload: Dict[str, Any]):
             status_code=400,
             detail="Đây là gói dữ liệu UMP nội bộ của trình duyệt YouTube (không phát trực tiếp được). Hãy tìm hoặc dán link YouTube vào khung YouTube để phát!",
         )
-
-    if payload.get("height"):
-        state.preferred_height = int(payload["height"])
-
-    # Clear old stream's RAM cache if switching to a different video
-    if raw_url != state.current_media.get("original_url"):
-        state.clear_ram_buffer()
 
     title = payload.get("title") or "Web Video Stream"
     use_proxy = bool(payload.get("use_proxy", True))
@@ -5139,6 +5631,18 @@ async def cast_to_tv(payload: Dict[str, Any]):
             if seg["start"] <= initial_start_sec < seg["end"] - 1.5:
                 initial_start_sec = seg["end"]
 
+    if queue is not None:
+        if state.private_queue is not queue:
+            raise HTTPException(status_code=409, detail="Phiên phát đã kết thúc.")
+        queue["index"] = queue_index
+        queue["exhausted"] = False
+        state.last_auto_next_ts = time.time()
+    else:
+        state.private_queue = None
+    if payload.get("height"):
+        state.preferred_height = int(payload["height"])
+    if raw_url != state.current_media.get("original_url"):
+        state.clear_ram_buffer()
     state.max_position_reached = initial_start_sec
     state.current_media = {
         "url": play_url,
@@ -5157,7 +5661,10 @@ async def cast_to_tv(payload: Dict[str, Any]):
         "muted": False,
         "playbackRate": 1.0,
         "updatedAt": time.time(),
+        "from_episode_playlist": bool(payload.get("from_episode_playlist") and queue is None),
     }
+    if queue is not None:
+        set_private_queue_media(queue)
 
     # Pre-warm HLS RAM Buffer before/while TV loads the media!
     if is_hls and not raw_url.startswith(host_base) and state.buffer_config.get("enabled", True):
@@ -5165,6 +5672,9 @@ async def cast_to_tv(payload: Dict[str, Any]):
 
     has_next = (0 <= state.current_episode_index < (len(state.episodes) - 1)) or (state.loop_mode == "all" and len(state.episodes) > 1)
     has_prev = (state.current_episode_index > 0) or (state.loop_mode == "all" and len(state.episodes) > 1)
+    if queue is not None:
+        has_next = queue_index + 1 < len(queue["entries"])
+        has_prev = queue_index > 0
 
     wvc_load_cmd = {
         "cmd": "loadMedia",
@@ -5202,7 +5712,7 @@ async def cast_to_tv(payload: Dict[str, Any]):
     })
 
     # Pre-extract next episode in the background so Auto-Next is instantaneous!
-    if has_next:
+    if has_next and queue is None:
         asyncio.create_task(_prefetch_episode_in_background(state.current_episode_index + 1))
 
     dlna_location = payload.get("dlna_location")
@@ -5526,6 +6036,7 @@ async def remote_control_tv(payload: Dict[str, Any]):
         state.current_media["playbackRate"] = float(value)
         wvc_cmd = {"cmd": "speedSet", "speed": float(value)}
     elif cmd == "stop":
+        state.last_auto_next_ts = time.time()
         state.current_media["playing"] = False
         state.current_media["url"] = ""
         wvc_cmd = {"cmd": "stop"}
@@ -5944,13 +6455,13 @@ if __name__ == "__main__":
     local_ip = get_local_ip()
     info = ip_to_cast2tv_code(local_ip, PORT)
     print("=" * 68)
-    print("  WEBVIDEOCAST PC STUDIO v3.0 - DEEP PROBER & NOISE FILTER")
+    print(f"  WEBVIDEOCAST PC STUDIO v{APP_VERSION}")
     print("=" * 68)
     print(f"  [PC Dashboard]   : http://localhost:{PORT}")
     print(f"  [Mobile Remote]  : http://{local_ip}:{PORT}")
     print(f"  [TV Direct Link] : {info['direct_tv_url']}")
     print(f"  [cast2tv.app]    : Mo http://cast2tv.app tren TV -> Nhap ma: {info['code']}")
     print("=" * 68)
-    if IS_FROZEN or os.environ.get("WVC_AUTO_OPEN") == "1":
+    if os.environ.get("WVC_AUTO_OPEN", "1" if IS_FROZEN else "0") == "1":
         threading.Timer(1.5, lambda: webbrowser.open(f"http://localhost:{PORT}")).start()
     uvicorn.run(app, host="0.0.0.0", port=PORT, log_level="info")

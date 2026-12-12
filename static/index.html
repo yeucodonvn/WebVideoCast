@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>WebVideoCast PC Studio v3.0 — Điều Khiển & Bắn Link Lên TV</title>
+  <title>WebVideoCast PC Studio v3.2 — Điều Khiển & Bắn Link Lên TV</title>
   <style>
     :root {
       --bg: #070b14;
@@ -444,6 +444,53 @@
       padding: 9px 14px;
       font-size: 0.85rem;
     }
+    .remote-btns button[hidden] { display: none !important; }
+    .remote-volume {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0;
+      color: #e2e8f0;
+      font-size: 0.82rem;
+    }
+    .remote-volume input { width: clamp(72px, 16vw, 125px); margin: 0; }
+    .remote-volume output { min-width: 4ch; text-align: end; }
+    .remote-volume button { min-width: 34px; justify-content: center; padding-inline: 8px; }
+
+    #personal-playlist-select { flex: 1; width: auto; min-width: 12rem; }
+    #personal-playlist-migrate[hidden] { display: none; }
+    #session-playlist-items li { margin: 8px 0; overflow-wrap: anywhere; }
+    #session-playlist-items .btn-row { display: inline-flex; margin: 4px 0 4px 8px; }
+    #session-playlist-items button { padding: 5px 9px; font-size: 0.8rem; }
+
+    #now-playing-queue, #playlist-picker {
+      width: min(620px, calc(100% - 24px));
+      max-height: 82dvh;
+      padding: 18px;
+      color: #f8fafc;
+      background: #111827;
+      border: 1px solid #475569;
+      border-radius: 16px;
+    }
+    #now-playing-queue::backdrop, #playlist-picker::backdrop { background: rgb(2 6 23 / 65%); }
+    #playlist-picker label { margin-top: 12px; }
+    #playlist-picker [hidden] { display: none; }
+    .queue-dialog-header, .queue-track, .queue-track-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .queue-dialog-header, .queue-track { justify-content: space-between; }
+    .queue-dialog-header h2 { margin: 0; font-size: 1.05rem; }
+    #now-playing-queue-items { max-height: 58dvh; overflow: auto; list-style: none; padding: 0; }
+    .queue-track { padding: 8px; border-bottom: 1px solid #334155; }
+    .queue-track[aria-current="true"] { background: #1e3a5f; border-radius: 8px; }
+    .queue-track span { overflow-wrap: anywhere; }
+    .queue-track-actions { flex-shrink: 0; flex-wrap: wrap; }
+    @media (max-width: 480px) {
+      .queue-track { align-items: flex-start; flex-direction: column; }
+    }
+    .queue-track-actions button, .queue-dialog-header button { padding: 6px 9px; font-size: 0.8rem; }
 
     /* MOBILE & TABLET RESPONSIVE DESIGN (IPHONE / ANDROID REMOTE CONTROL) */
     @media (max-width: 768px) {
@@ -561,7 +608,7 @@
   <div class="container">
     <header>
       <div class="brand">
-        <h1>⚡ WebVideoCast Studio v3.1 (PC & Mobile Sync)</h1>
+        <h1>⚡ WebVideoCast Studio v3.2 (PC & Mobile Sync)</h1>
         <p>Điều khiển & đồng bộ Danh Sách Phát thời gian thực giữa Máy Tính, Điện Thoại và Smart TV</p>
       </div>
       <div class="header-badges">
@@ -833,6 +880,7 @@
           <input
             type="text"
             id="yt-query"
+            oninput="updateMixPlayLabel(this, 'btn-yt-play-direct', '▶️ Phát Ngay Ô Này Lên TV')"
             placeholder="Nhập tên bài hát, nhạc Lofi, bộ phim trên YouTube HOẶC dán link https://www.youtube.com/watch?v=..."
             style="flex:1; min-width:260px; font-size:1rem; padding:14px 16px;"
             onkeydown="if(event.key==='Enter') searchYouTube();"
@@ -878,6 +926,20 @@
     <!-- TAB 3: DEDICATED FULL-WIDTH PLAYLIST TAB (SINGLE SOURCE OF TRUTH)          -->
     <!-- ========================================================================== -->
     <div id="tab-pane-playlist" style="display:none;">
+      <section class="card" aria-labelledby="session-playlist-heading">
+        <h2 class="card-title" id="session-playlist-heading">Playlist của tôi</h2>
+        <div class="btn-row">
+          <select id="personal-playlist-select" aria-label="Chọn playlist" onchange="renderPersonalPlaylists()"></select>
+          <button class="btn-secondary" onclick="openPlaylistPicker()">＋ Tạo playlist</button>
+          <button class="btn-secondary" id="personal-playlist-migrate" hidden onclick="openPlaylistPicker(legacyPlaylistDraft(), this)">Lưu bản nháp cũ</button>
+        </div>
+        <ol id="session-playlist-items"></ol>
+        <div class="btn-row">
+          <button class="btn-cast" id="session-playlist-play" onclick="playPersonalPlaylist(this)">▶️ Phát playlist</button>
+          <button class="btn-secondary" id="personal-playlist-delete" onclick="deletePersonalPlaylist(this)">Xóa playlist</button>
+        </div>
+        <small id="session-playlist-status" role="status"></small>
+      </section>
       <div id="episodes-wrap" class="card" style="display:block; border-color:rgba(59,130,246,0.45);">
         <div class="card-title" style="flex-wrap:wrap; gap:10px;">
           <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
@@ -898,7 +960,7 @@
             </button>
             <button class="btn-secondary" style="padding:6px 11px; font-size:0.78rem; color:#6ee7b7; border-color:rgba(16,185,129,0.45);" onclick="syncStateFromServer(this)" title="Đồng bộ tức thì giữa Máy Tính và Điện Thoại">🔄 Đồng Bộ PC ↔ ĐT</button>
             <button class="btn-cast" style="padding:7px 14px; font-size:0.83rem;" onclick="playEpisodeIndex(0)">▶️ Phát Từ Đầu DS</button>
-            <button class="btn-secondary" style="padding:6px 11px; font-size:0.78rem; color:#fca5a5;" onclick="clearPlaylistQueue()">🧹 Xóa trống DS</button>
+            <button class="btn-secondary" id="btn-clear-shared-queue" style="padding:6px 11px; font-size:0.78rem; color:#fca5a5;" onclick="clearPlaylistQueue(this)" disabled>🧹 Dọn danh sách chung</button>
           </div>
         </div>
 
@@ -980,7 +1042,7 @@
 
           <div class="form-group">
             <label>Dán Link Trang Web Phim (vd: cobephim.icu...), Link .m3u8/.mp4 HOẶC Đường dẫn File trong Ổ Cứng (vd: I:\movies\phim.mkv):</label>
-            <input type="text" id="media-url" placeholder="https://cobephim.icu/phim/... hoặc https://.../index.m3u8 hoặc I:\tv show\tap1.mkv" />
+            <input type="text" id="media-url" oninput="updateMixPlayLabel(this, 'btn-cast-direct', '▶️ PHÁT LÊN TV NGAY')" placeholder="https://cobephim.icu/phim/... hoặc https://.../index.m3u8 hoặc I:\tv show\tap1.mkv" />
           </div>
 
           <div class="row-2">
@@ -1023,7 +1085,7 @@
           </div>
 
           <div class="btn-row">
-            <button class="btn-cast" onclick="castDirect()">▶️ PHÁT LÊN TV NGAY</button>
+            <button class="btn-cast" id="btn-cast-direct" onclick="playMediaInput(this)">▶️ PHÁT LÊN TV NGAY</button>
             <button class="btn-sniff" id="btn-extract" onclick="extractStreams()">🔍 BÓC TÁCH WEB PHIM</button>
             <button class="btn-secondary" id="btn-open-browser" style="background:linear-gradient(135deg,#10b981,#059669); color:#fff; border:none;" onclick="openInteractiveBrowser(this)">🌐 Mở Trình Duyệt WVC Nhúng</button>
             <button class="btn-secondary" onclick="scanDlna()">📡 Quét TV DLNA</button>
@@ -1066,6 +1128,7 @@
       <div class="now-playing">
         <strong id="np-title">Chưa phát video</strong>
         <small id="np-time">00:00 / 00:00</small>
+        <small id="np-mix" hidden></small>
       </div>
 
       <div class="timeline-wrap">
@@ -1074,12 +1137,24 @@
 
       <div class="remote-btns">
         <button class="btn-secondary" id="btn-prev-ep" style="display:none;" onclick="playEpisodeDelta(-1)">⏮ Tập trước</button>
+        <button class="btn-secondary" id="btn-prev-mix" hidden onclick="playEpisodeDelta(-1)">⏮ Bài trước</button>
         <button class="btn-secondary" onclick="sendCtrl('seek_rel', -15)">⏪ -15s</button>
         <button class="btn-cast" onclick="sendCtrl('play')">▶ Play</button>
         <button class="btn-secondary" onclick="sendCtrl('pause')">⏸ Pause</button>
+        <div class="remote-volume">
+          <label for="volume-slider">Âm lượng</label>
+          <button type="button" class="btn-secondary" id="volume-down" aria-label="Giảm âm lượng" onclick="stepPlayerVolume(-5)" disabled>−</button>
+          <input type="range" id="volume-slider" min="0" max="100" step="1" value="100" disabled aria-describedby="volume-value"
+            oninput="previewPlayerVolume(this.value)" onchange="setPlayerVolume(this.value)" />
+          <button type="button" class="btn-secondary" id="volume-up" aria-label="Tăng âm lượng" onclick="stepPlayerVolume(5)" disabled>+</button>
+          <output id="volume-value" for="volume-slider" title="Mức âm lượng phát trong WebVideoCast">—</output>
+        </div>
         <button class="btn-secondary" onclick="sendCtrl('seek_rel', 15)">+15s ⏩</button>
         <button class="btn-secondary" id="btn-manual-skip-intro" style="color:#c4b5fd; border-color:rgba(139,92,246,0.45);" onclick="manualSkipIntroNow()" title="Tua nhanh qua đoạn giới thiệu đầu phim">⏩ Qua Intro</button>
         <button class="btn-secondary" id="btn-next-ep" style="display:none; background:linear-gradient(135deg,#3b82f6,#8b5cf6); color:#fff; border:none;" onclick="playEpisodeDelta(1)">⏭ Tập tiếp</button>
+        <button class="btn-secondary" id="btn-next-mix" hidden onclick="playEpisodeDelta(1)">⏭ Bài tiếp</button>
+        <button class="btn-secondary" aria-haspopup="dialog" onclick="openNowPlayingQueue()">☰ Danh sách</button>
+        <button class="btn-secondary" id="btn-delete-mix" hidden onclick="deleteYouTubeMix(this)">Xóa Mix</button>
         <button class="btn-secondary" style="color:#fde047; border-color:rgba(250,204,21,0.45);" onclick="switchMainTab('subbuf')" title="Mở Tab 4: Chỉnh cỡ chữ Phụ đề, Màu sắc & Bộ đệm Ổ cứng">💬 Phụ đề & 💿 Buffer</button>
         <button class="btn-secondary" onclick="sendCtrl('stop')">⏹ Dừng</button>
         <select onchange="sendCtrl('rate', parseFloat(this.value))" style="padding:8px; border-radius:10px; background:#1e293b; color:#fff; border:1px solid #334155;">
@@ -1091,6 +1166,32 @@
       </div>
     </div>
   </div>
+
+  <dialog id="now-playing-queue" aria-labelledby="now-playing-queue-title">
+    <div class="queue-dialog-header">
+      <h2 id="now-playing-queue-title">Danh sách đang phát</h2>
+      <div class="queue-track-actions">
+        <button type="button" id="now-playing-queue-clear" class="btn-secondary" disabled>Dọn danh sách</button>
+        <form method="dialog"><button class="btn-secondary">Đóng</button></form>
+      </div>
+    </div>
+    <p id="now-playing-queue-status" role="status"></p>
+    <ul id="now-playing-queue-items"></ul>
+  </dialog>
+  <dialog id="playlist-picker" aria-labelledby="playlist-picker-title">
+    <div class="queue-dialog-header">
+      <h2 id="playlist-picker-title">Thêm vào playlist</h2>
+      <form method="dialog"><button class="btn-secondary">Đóng</button></form>
+    </div>
+    <form onsubmit="savePlaylistPicker(event)">
+      <label id="playlist-picker-existing-label" for="playlist-picker-existing">Chọn playlist</label>
+      <select id="playlist-picker-existing" onchange="updatePlaylistPicker()"></select>
+      <label id="playlist-picker-name-label" for="playlist-picker-name">Tên playlist mới</label>
+      <input id="playlist-picker-name" type="text" autocomplete="off" />
+      <p id="playlist-picker-status" role="status"></p>
+      <button class="btn-cast" id="playlist-picker-save" type="submit">Lưu</button>
+    </form>
+  </dialog>
 
   <script>
     let currentDuration = 0;
@@ -1142,6 +1243,378 @@
       return badges.join('');
     }
 
+    function isYouTubeMixUrl(value) {
+      try {
+        const url = new URL(value.replace(/\\([:.&])/g, '$1'));
+        if (!['http:', 'https:'].includes(url.protocol) || !/^RD[A-Za-z0-9_-]+$/.test(url.searchParams.get('list') || '')) return false;
+        const youtubePlaylist = /(?:^|\.)youtube\.com$/.test(url.hostname) && /^\/playlist\/?$/.test(url.pathname);
+        return youtubePlaylist || Boolean(sessionTrackUrl(value));
+      } catch {
+        return false;
+      }
+    }
+
+    function updateMixPlayLabel(input, buttonId, defaultLabel) {
+      const button = document.getElementById(buttonId);
+      if (!button.disabled) {
+        button.textContent = isYouTubeMixUrl(input.value.trim()) ? '▶️ Phát riêng YouTube Mix' : defaultLabel;
+      }
+    }
+
+    function sessionTrackUrl(value) {
+      try {
+        const url = new URL(value.trim().replace(/\\([:.&])/g, '$1'));
+        if (!['https:', 'http:'].includes(url.protocol)) return null;
+        let id;
+        if (/(?:^|\.)youtube\.com$/.test(url.hostname)) {
+          id = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/^\/(?:shorts|embed|live)\/([^/]+)/)?.[1];
+        } else if (/^(?:www\.)?youtu\.be$/.test(url.hostname)) {
+          id = url.pathname.split('/')[1];
+        }
+        return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? `https://www.youtube.com/watch?v=${id}` : null;
+      } catch {
+        return null;
+      }
+    }
+
+    let personalPlaylists = {};
+    let pickerTracks = [];
+
+    function legacyPlaylistDraft() {
+      try {
+        const items = JSON.parse(sessionStorage.getItem('webvideocast-session-playlist') || '[]');
+        return Array.isArray(items) ? items : [];
+      } catch {
+        return [];
+      }
+    }
+
+    async function playlistRequest(path, method = 'GET', payload) {
+      const options = { method, cache: 'no-store' };
+      if (payload !== undefined) {
+        options.headers = { 'Content-Type': 'application/json' };
+        options.body = JSON.stringify(payload);
+      }
+      const response = await fetch(path, options);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.detail || 'Thao tác với playlist không thành công.');
+      return data;
+    }
+
+    async function loadPersonalPlaylists(preferredId) {
+      const select = document.getElementById('personal-playlist-select');
+      const selected = preferredId || select.value;
+      try {
+        personalPlaylists = (await playlistRequest('/api/personal-playlists')).playlists;
+        select.replaceChildren(...Object.entries(personalPlaylists).map(([id, list]) => new Option(list.name, id)));
+        if (personalPlaylists[selected]) select.value = selected;
+        renderPersonalPlaylists();
+      } catch (error) {
+        document.getElementById('session-playlist-status').textContent = error.message;
+      }
+    }
+
+    function renderPersonalPlaylists() {
+      const id = document.getElementById('personal-playlist-select').value;
+      const playlist = personalPlaylists[id];
+      const items = playlist?.items || [];
+      const list = document.getElementById('session-playlist-items');
+      list.replaceChildren();
+      items.forEach((track, index) => {
+        const row = document.createElement('li');
+        const title = document.createElement('span');
+        title.textContent = track.title;
+        const actions = document.createElement('span');
+        actions.className = 'btn-row';
+        for (const [action, label, disabled] of [
+          ['up', 'Lên', index === 0], ['down', 'Xuống', index === items.length - 1], ['remove', 'Bỏ bài', false],
+        ]) {
+          const button = document.createElement('button');
+          button.className = 'btn-secondary';
+          button.type = 'button';
+          button.textContent = label;
+          button.disabled = disabled;
+          button.onclick = () => editPersonalPlaylistItem(id, track.id, action, button);
+          actions.append(button);
+        }
+        row.append(title, actions);
+        list.append(row);
+      });
+      document.getElementById('session-playlist-play').disabled = !items.length;
+      document.getElementById('personal-playlist-delete').disabled = !playlist;
+      document.getElementById('personal-playlist-migrate').hidden = !legacyPlaylistDraft().length;
+      document.getElementById('session-playlist-status').textContent = playlist
+        ? (items.length ? `${items.length} bài` : 'Thêm bài từ YouTube hoặc danh sách phát.')
+        : 'Tạo playlist để lưu những bài anh muốn nghe lại.';
+    }
+
+    async function openPlaylistPicker(tracks = [], sourceButton = null) {
+      const dialog = document.getElementById('playlist-picker');
+      const status = document.getElementById('playlist-picker-status');
+      const select = document.getElementById('playlist-picker-existing');
+      const save = document.getElementById('playlist-picker-save');
+      pickerTracks = tracks;
+      dialog.sourceButton = sourceButton;
+      document.getElementById('playlist-picker-title').textContent = tracks.length ? 'Thêm vào playlist' : 'Tạo playlist';
+      status.textContent = '';
+      select.replaceChildren(new Option('＋ Tạo playlist mới', ''));
+      document.getElementById('playlist-picker-name').value = '';
+      updatePlaylistPicker();
+      dialog.showModal();
+      if (tracks.length) {
+        save.disabled = true;
+        try {
+          personalPlaylists = (await playlistRequest('/api/personal-playlists')).playlists;
+          const options = Object.entries(personalPlaylists).map(([id, list]) => new Option(list.name, id));
+          select.prepend(...options);
+          if (options.length) select.selectedIndex = 0;
+          updatePlaylistPicker();
+          select.focus();
+        } catch (error) {
+          status.textContent = error.message;
+        } finally {
+          save.disabled = false;
+        }
+      }
+    }
+
+    function updatePlaylistPicker() {
+      const select = document.getElementById('playlist-picker-existing');
+      const name = document.getElementById('playlist-picker-name');
+      select.hidden = document.getElementById('playlist-picker-existing-label').hidden = !pickerTracks.length;
+      name.hidden = document.getElementById('playlist-picker-name-label').hidden = Boolean(select.value);
+      name.required = !name.hidden;
+    }
+
+    async function savePlaylistPicker(event) {
+      event.preventDefault();
+      const dialog = document.getElementById('playlist-picker');
+      const save = document.getElementById('playlist-picker-save');
+      const selected = document.getElementById('playlist-picker-existing').value;
+      const name = document.getElementById('playlist-picker-name').value;
+      const sourceButton = dialog.sourceButton;
+      const items = pickerTracks;
+      save.disabled = true;
+      try {
+        let id = selected;
+        if (id) await playlistRequest(`/api/personal-playlists/${id}/items`, 'POST', { items });
+        else id = (await playlistRequest('/api/personal-playlists', 'POST', { name, items })).id;
+        if (sourceButton?.id === 'personal-playlist-migrate') {
+          sessionStorage.removeItem('webvideocast-session-playlist');
+        } else if (sourceButton) {
+          sourceButton.textContent = '✓ Đã thêm';
+        }
+        dialog.close();
+        await loadPersonalPlaylists(id);
+      } catch (error) {
+        document.getElementById('playlist-picker-status').textContent = error.message;
+      } finally {
+        save.disabled = false;
+      }
+    }
+
+    async function editPersonalPlaylistItem(playlistId, trackId, action, button) {
+      button.disabled = true;
+      try {
+        personalPlaylists[playlistId] = await playlistRequest(`/api/personal-playlists/${playlistId}/edit-item`, 'POST', { id: trackId, action });
+        renderPersonalPlaylists();
+      } catch (error) {
+        document.getElementById('session-playlist-status').textContent = error.message;
+        button.disabled = false;
+      }
+    }
+
+    async function playPersonalPlaylist(button) {
+      const id = document.getElementById('personal-playlist-select').value;
+      const status = document.getElementById('session-playlist-status');
+      button.disabled = true;
+      status.textContent = 'Đang chuẩn bị phát…';
+      try {
+        const result = await playlistRequest(`/api/personal-playlists/${id}/play`, 'POST', {
+          use_proxy: document.getElementById('use-proxy').checked,
+          dlna_location: document.getElementById('dlna-select').value || null,
+        });
+        renderNowPlaying(result.media);
+        status.textContent = `Đang phát ${result.media.personal_playlist.label}`;
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    }
+
+    async function deletePersonalPlaylist(button) {
+      const id = document.getElementById('personal-playlist-select').value;
+      if (!confirm(`Xóa playlist “${personalPlaylists[id].name}”?`)) return;
+      button.disabled = true;
+      try {
+        await playlistRequest(`/api/personal-playlists/${id}`, 'DELETE');
+        await loadPersonalPlaylists();
+      } catch (error) {
+        document.getElementById('session-playlist-status').textContent = error.message;
+        button.disabled = false;
+      }
+    }
+
+    async function playMediaInput(button) {
+      const input = document.getElementById('media-url');
+      button.disabled = true;
+      button.textContent = isYouTubeMixUrl(input.value.trim()) ? '⏳ Đang tải YouTube Mix...' : '⏳ Đang chuẩn bị phát...';
+      try {
+        await castDirect();
+      } catch (error) {
+        alert('Lỗi phát video: ' + error.message);
+      } finally {
+        button.disabled = false;
+        updateMixPlayLabel(input, button.id, '▶️ PHÁT LÊN TV NGAY');
+      }
+    }
+
+    function renderNowPlaying(media) {
+      syncPlayerVolume(media.volume);
+      document.getElementById('np-title').textContent = media.url ? media.title : 'Chưa phát video';
+      const mix = media.youtube_mix || media.session_playlist || media.personal_playlist;
+      const status = document.getElementById('np-mix');
+      status.hidden = !mix;
+      const playlistLabel = media.personal_playlist?.label || (media.session_playlist ? 'Playlist tạm' : 'YouTube Mix');
+      status.textContent = mix
+        ? `${playlistLabel} · ${mix.index >= 0 ? `Bài ${mix.index + 1}/${mix.count}` : `${mix.count} bài`}`
+        : '';
+      document.getElementById('btn-prev-mix').hidden = !mix;
+      document.getElementById('btn-next-mix').hidden = !mix;
+      const deleteButton = document.getElementById('btn-delete-mix');
+      deleteButton.hidden = !mix;
+      deleteButton.dataset.playlistKind = media.personal_playlist ? 'personal_playlist' : (media.session_playlist ? 'session_playlist' : 'youtube_mix');
+      deleteButton.textContent = media.personal_playlist ? 'Dừng playlist' : (media.session_playlist ? 'Xóa playlist tạm' : 'Xóa Mix');
+      document.getElementById('btn-prev-mix').disabled = !mix || mix.index <= 0;
+      document.getElementById('btn-next-mix').disabled = !mix || mix.index < 0 || mix.index + 1 >= mix.count;
+      document.getElementById('btn-prev-ep').hidden = Boolean(mix);
+      document.getElementById('btn-next-ep').hidden = Boolean(mix);
+      refreshNowPlayingQueue();
+    }
+
+    let queueRefreshId = 0;
+    let queueActionPending = false;
+
+    async function openNowPlayingQueue() {
+      document.getElementById('now-playing-queue').showModal();
+      document.getElementById('now-playing-queue-clear').disabled = true;
+      await refreshNowPlayingQueue();
+    }
+
+    async function refreshNowPlayingQueue(message = '') {
+      if (!document.getElementById('now-playing-queue').open || queueActionPending) return;
+      const refreshId = ++queueRefreshId;
+      const status = document.getElementById('now-playing-queue-status');
+      try {
+        const response = await fetch('/api/now-playing/queue', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Không tải được danh sách đang phát.');
+        const queue = await response.json();
+        if (refreshId !== queueRefreshId || queueActionPending) return;
+        renderNowPlayingQueue(queue);
+        if (message) status.textContent = message;
+        if (queue.busy) {
+          setTimeout(() => {
+            if (refreshId === queueRefreshId) refreshNowPlayingQueue();
+          }, 750);
+        }
+      } catch (error) {
+        if (refreshId === queueRefreshId) status.textContent = error.message;
+      }
+    }
+
+    function renderNowPlayingQueue(queue) {
+      const labels = { youtube_mix: 'YouTube Mix', session_playlist: 'Playlist tạm', shared: 'Danh sách phát chung' };
+      const label = queue.label || labels[queue.kind];
+      document.getElementById('now-playing-queue-title').textContent = label;
+      const clearButton = document.getElementById('now-playing-queue-clear');
+      clearButton.disabled = queue.busy || (!queue.items.length && queue.kind === 'shared');
+      clearButton.textContent = queue.kind === 'shared' ? 'Dọn danh sách chung' : 'Dọn phiên nghe';
+      clearButton.onclick = () => {
+        const message = queue.kind === 'shared'
+          ? `Bỏ ${queue.items.length} bài khỏi danh sách phát chung? Playlist đã lưu vẫn được giữ.`
+          : `Kết thúc phiên nghe “${label}” và xóa hàng đợi của phiên này? Playlist đã lưu vẫn được giữ.`;
+        if (confirm(message)) changeNowPlayingQueue(queue.version, null, 'clear');
+      };
+      document.getElementById('now-playing-queue-status').textContent = queue.busy
+        ? 'Đang chuẩn bị hoặc chuyển bài…'
+        : (queue.items.length ? `${queue.items.length} bài` : 'Danh sách đang trống.');
+      const list = document.getElementById('now-playing-queue-items');
+      const scrollTop = list.scrollTop;
+      const rows = queue.items.map((track, index) => {
+        const title = track.title;
+        const current = index === queue.index;
+        const row = document.createElement('li');
+        row.className = 'queue-track';
+        if (current) row.setAttribute('aria-current', 'true');
+        const name = document.createElement('span');
+        name.textContent = `${index + 1}. ${title}${current ? ' · Đang phát' : ''}`;
+        const actions = document.createElement('div');
+        actions.className = 'queue-track-actions';
+        for (const [action, label] of [['play', 'Phát'], ['remove', 'Bỏ bài'], ['save', '＋ Playlist']]) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'btn-secondary';
+          button.textContent = label;
+          button.setAttribute('aria-label', `${label} ${title}`);
+          button.disabled = queue.busy || (action === 'save' && !track.url);
+          button.onclick = action === 'save'
+            ? () => openPlaylistPicker([track], button)
+            : () => changeNowPlayingQueue(queue.version, index, action);
+          actions.append(button);
+        }
+        row.append(name, actions);
+        return row;
+      });
+      list.replaceChildren(...rows);
+      list.scrollTop = scrollTop;
+    }
+
+    async function changeNowPlayingQueue(version, index, action) {
+      if (queueActionPending) return;
+      queueActionPending = true;
+      document.querySelectorAll('#now-playing-queue-items button').forEach(button => button.disabled = true);
+      document.getElementById('now-playing-queue-clear').disabled = true;
+      const progress = { play: 'Đang chuyển bài…', remove: 'Đang bỏ bài…', clear: 'Đang dọn danh sách…' };
+      document.getElementById('now-playing-queue-status').textContent = progress[action];
+      let message = '';
+      try {
+        const response = await fetch('/api/now-playing/queue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ version, index, action }),
+        });
+        if (!response.ok) {
+          const data = await response.json();
+          message = data.detail || 'Không đổi được danh sách đang phát.';
+        } else if (action === 'clear') {
+          message = 'Đã dọn danh sách vừa chọn.';
+        }
+      } catch (error) {
+        message = error.message;
+      } finally {
+        queueActionPending = false;
+        await refreshNowPlayingQueue(message);
+      }
+    }
+
+    async function deleteYouTubeMix(button) {
+      const paths = {
+        personal_playlist: '/api/now-playing/personal-playlist',
+        session_playlist: '/api/session-playlist',
+        youtube_mix: '/api/youtube/mix',
+      };
+      button.disabled = true;
+      try {
+        const data = await playlistRequest(paths[button.dataset.playlistKind], 'DELETE');
+        renderNowPlaying(data.media);
+      } catch (error) {
+        alert(error.message);
+      } finally {
+        button.disabled = false;
+      }
+    }
+
     async function castDirect(overrideItem) {
       const url = overrideItem ? overrideItem.url : document.getElementById('media-url').value.trim();
       if (!url) {
@@ -1176,7 +1649,7 @@
       // auto-extract the main movie stream first and cast it!
       const low = url.toLowerCase().split('?')[0];
       const isDirectMedia = low.endsWith('.m3u8') || low.endsWith('.mp4') || low.endsWith('.mkv') || low.endsWith('.webm') || url.includes('/stream/local/');
-      if (!overrideItem && !isDirectMedia) {
+      if (!overrideItem && !isDirectMedia && !isYouTubeMixUrl(url)) {
         await extractStreams(true);
         return;
       }
@@ -1214,7 +1687,7 @@
       }
       const data = await res.json();
       if (data.media) {
-        document.getElementById('np-title').textContent = data.media.title;
+        renderNowPlaying(data.media);
       }
     }
 
@@ -1356,6 +1829,7 @@
       if (btnWeb) btnWeb.className = (tabName === 'web') ? 'tab-btn active-web' : 'tab-btn';
       if (btnPl) btnPl.className = (tabName === 'playlist') ? 'tab-btn active-web' : 'tab-btn';
       if (btnSub) btnSub.className = (tabName === 'subbuf') ? 'tab-btn active-web' : 'tab-btn';
+      if (tabName === 'playlist') loadPersonalPlaylists();
     }
 
     async function openYouTubeInWvcBrowser(btnEl = null) {
@@ -1396,7 +1870,9 @@
         btnEl.disabled = true;
       }
       try {
-        if (q.startsWith('http://') || q.startsWith('https://')) {
+        if (isYouTubeMixUrl(q)) {
+          await castDirect({ url: q });
+        } else if (q.startsWith('http://') || q.startsWith('https://')) {
           await addItemsToPlaylist([{ title: q, url: q }], true);
         } else {
           const res = await fetch('/api/youtube/search', {
@@ -1589,6 +2065,9 @@
       const tabEpCount = document.getElementById('tab-ep-count');
       const prevBtn = document.getElementById('btn-prev-ep');
       const nextBtn = document.getElementById('btn-next-ep');
+      const clearBtn = document.getElementById('btn-clear-shared-queue');
+      clearBtn.disabled = !episodes.length;
+      clearBtn.dataset.count = episodes.length;
       const cb = document.getElementById('auto-next-cb');
       const loopSel = document.getElementById('loop-mode-select');
       if (cb && typeof autoNextEnabled === 'boolean') cb.checked = autoNextEnabled;
@@ -1653,6 +2132,7 @@
           </div>
           <div class="ep-btn-group" style="display:flex; align-items:center; gap:5px; flex-shrink:0;">
             <button class="btn-cast btn-ep-play" style="padding:7px 12px; font-size:0.8rem;">▶️ Phát</button>
+            <button class="btn-secondary btn-ep-add" style="padding:7px 9px; font-size:0.8rem;">＋ Playlist</button>
             <button class="btn-secondary btn-ep-up" style="padding:6px 9px; font-size:0.76rem;" title="Đẩy lên">⬆️</button>
             <button class="btn-secondary btn-ep-down" style="padding:6px 9px; font-size:0.76rem;" title="Đẩy xuống">⬇️</button>
             <button class="btn-secondary btn-ep-del" style="padding:6px 9px; font-size:0.76rem; color:#fca5a5;" title="Xóa khỏi danh sách">✕</button>
@@ -1661,6 +2141,9 @@
 
         const playBtn = row.querySelector('.btn-ep-play');
         playBtn.onclick = () => playEpisodeIndex(idx, playBtn);
+        row.querySelector('.btn-ep-add').onclick = (event) => {
+          openPlaylistPicker([{ url: ep.url, title: ep.name, is_local: ep.is_local }], event.currentTarget);
+        };
         row.querySelector('.btn-ep-up').onclick = () => movePlaylistItem(idx, -1);
         row.querySelector('.btn-ep-down').onclick = () => movePlaylistItem(idx, 1);
         row.querySelector('.btn-ep-del').onclick = () => removePlaylistItem(idx);
@@ -1739,9 +2222,13 @@
               <button class="btn-secondary btn-del-yt" style="padding:6px 10px; font-size:0.78rem; color:#fca5a5;" title="Xóa video này khỏi kết quả">✕</button>
             </div>
             <button class="btn-secondary btn-add-q" style="padding:8px 14px; font-size:0.82rem; color:#6ee7b7; border-color:rgba(16,185,129,0.45); justify-content:center; white-space:nowrap;">➕ Thêm vào DS</button>
+            <button class="btn-secondary btn-add-session" type="button">＋ Thêm vào playlist</button>
           </div>
         `;
         div.querySelector('.btn-add-q').onclick = (e) => addItemsToPlaylist([it], false, e.currentTarget);
+        div.querySelector('.btn-add-session').onclick = (e) => {
+          openPlaylistPicker([{ url: it.page_url || it.url, title: it.title }], e.currentTarget);
+        };
         div.querySelector('.btn-play-now').onclick = (e) => addItemsToPlaylist([it], true, e.currentTarget);
         div.querySelector('.btn-del-yt').onclick = () => {
           lastYtResults = lastYtResults.filter(r => r.url !== it.url);
@@ -1850,15 +2337,16 @@
       }
     }
 
-    async function clearPlaylistQueue() {
-      if (!confirm('Bạn có chắc chắn muốn XÓA TOÀN BỘ danh sách phát hiện tại?')) return;
+    async function clearPlaylistQueue(button) {
+      if (!confirm(`Bỏ ${button.dataset.count} bài khỏi danh sách phát chung? Phiên nghe riêng và playlist đã lưu vẫn được giữ.`)) return;
+      button.disabled = true;
       try {
-        const res = await fetch('/api/playlist/clear', { method: 'POST' });
-        if (res.ok) {
-          renderEpisodes([], -1);
-        }
-      } catch (e) {
-        console.error('Clear playlist error:', e);
+        const result = await playlistRequest('/api/playlist/clear', 'POST');
+        renderEpisodes([], -1, null);
+        if (result.media) renderNowPlaying(result.media);
+      } catch (error) {
+        button.disabled = false;
+        alert(error.message);
       }
     }
 
@@ -1911,7 +2399,7 @@
     async function deleteSelectedPlaylist() {
       const name = document.getElementById('saved-playlists-select').value;
       if (!name) {
-        alert('Ô này để xóa "Danh sách đã lưu". Nếu bạn muốn xóa danh sách đang phát bên dưới, hãy bấm nút "🧹 Xóa trống DS" ở góc trên!');
+        alert('Hãy chọn danh sách đã lưu cần xóa.');
         return;
       }
       if (!confirm(`Bạn có chắc muốn xóa vĩnh viễn danh sách đã lưu "${name}"?`)) return;
@@ -2342,11 +2830,64 @@
     }
 
     async function sendCtrl(command, value = null) {
-      await fetch('/api/control', {
+      return fetch('/api/control', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ command, value }),
       });
+    }
+
+    let confirmedVolume = 100;
+    let pendingVolume = null;
+    let volumeRequestRunning = false;
+
+    function previewPlayerVolume(percent) {
+      document.getElementById('volume-value').textContent = `${percent}%`;
+      document.getElementById('volume-down').disabled = Number(percent) <= 0;
+      document.getElementById('volume-up').disabled = Number(percent) >= 100;
+    }
+
+    function stepPlayerVolume(delta) {
+      const slider = document.getElementById('volume-slider');
+      if (slider.disabled) return;
+      const current = Number(slider.value);
+      const next = Math.max(0, Math.min(100, current + delta));
+      if (next === current) return;
+      slider.value = next;
+      previewPlayerVolume(next);
+      setPlayerVolume(next);
+    }
+
+    function syncPlayerVolume(level) {
+      if (!Number.isFinite(level) || level < 0 || level > 1 || volumeRequestRunning) return;
+      const slider = document.getElementById('volume-slider');
+      confirmedVolume = Math.round(level * 100);
+      slider.disabled = false;
+      if (slider.matches(':active')) return;
+      slider.value = confirmedVolume;
+      previewPlayerVolume(confirmedVolume);
+    }
+
+    async function setPlayerVolume(percent) {
+      pendingVolume = Number(percent);
+      if (volumeRequestRunning) return;
+      volumeRequestRunning = true;
+      try {
+        while (pendingVolume !== null) {
+          const target = pendingVolume;
+          pendingVolume = null;
+          const response = await sendCtrl('volume', target / 100);
+          if (!response.ok) throw new Error('Không gửi được lệnh âm lượng đến TV.');
+          confirmedVolume = target;
+        }
+      } catch (error) {
+        pendingVolume = null;
+        document.getElementById('volume-slider').value = confirmedVolume;
+        previewPlayerVolume(confirmedVolume);
+        alert(error.message);
+      } finally {
+        volumeRequestRunning = false;
+      }
     }
 
     function seekTo(pct) {
@@ -2417,9 +2958,13 @@
             <div style="display:flex; flex-direction:column; gap:6px; flex-shrink:0;">
               <button class="btn-cast btn-play-now" style="padding:8px 14px; font-size:0.83rem; justify-content:center;">▶️ Phát Lên TV</button>
               <button class="btn-secondary btn-add-q" style="padding:7px 14px; font-size:0.8rem; color:#6ee7b7; border-color:rgba(16,185,129,0.45); justify-content:center;">➕ Thêm vào DS</button>
+              <button class="btn-secondary btn-add-session" type="button">＋ Thêm vào playlist</button>
             </div>
           `;
           ytDiv.querySelector('.btn-add-q').onclick = (e) => addItemsToPlaylist([ytItem], false, e.currentTarget);
+          ytDiv.querySelector('.btn-add-session').onclick = (e) => {
+            openPlaylistPicker([{ url: ytItem.page_url || ytItem.url, title: ytItem.title }], e.currentTarget);
+          };
           ytDiv.querySelector('.btn-play-now').onclick = (e) => addItemsToPlaylist([ytItem], true, e.currentTarget);
           ytList.prepend(ytDiv);
         }
@@ -2528,7 +3073,7 @@
           renderYtResults(lastYtResults, info.last_yt_query || '');
         }
         if (info.current_media) {
-          if (info.current_media.title) document.getElementById('np-title').textContent = info.current_media.title;
+          renderNowPlaying(info.current_media);
           currentDuration = info.current_media.duration || 0;
           document.getElementById('np-time').textContent =
             `${formatTime(info.current_media.currentTime || 0)} / ${formatTime(currentDuration)}`;
@@ -2572,7 +3117,7 @@
           setupBookmarklet(`http://${s.ip}:${s.port}`);
           renderTvBadge(msg.tvs);
           if (msg.media) {
-            if (msg.media.title) document.getElementById('np-title').textContent = msg.media.title;
+            renderNowPlaying(msg.media);
             currentDuration = msg.media.duration || 0;
             document.getElementById('np-time').textContent =
               `${formatTime(msg.media.currentTime || 0)} / ${formatTime(currentDuration)}`;
@@ -2616,6 +3161,7 @@
             msg.skip_outro_sec,
             msg.sponsorblock_enabled,
           );
+          refreshNowPlayingQueue();
         } else if (msg.action === 'yt_search_updated') {
           lastYtResults = msg.results || [];
           const qInput = document.getElementById('yt-query');
@@ -2625,6 +3171,7 @@
           renderTvBadge(msg.tvs);
         } else if (msg.action === 'tv_status') {
           const st = msg.status;
+          syncPlayerVolume(st.volume);
           currentDuration = st.duration || 0;
           document.getElementById('np-time').textContent =
             `${formatTime(st.currentTime)} / ${formatTime(st.duration)}`;
@@ -2647,13 +3194,14 @@
           const item = document.querySelector(`#sniffed-list .stream-item[data-url="${msg.url}"]`);
           if (item) item.remove();
         } else if (msg.action === 'media_updated') {
-          document.getElementById('np-title').textContent = msg.media.title;
+          renderNowPlaying(msg.media);
         }
       };
 
       ws.onclose = () => setTimeout(connectPcWs, 2000);
     }
 
+    loadPersonalPlaylists();
     connectPcWs();
   </script>
 </body>

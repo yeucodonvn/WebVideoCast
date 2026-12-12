@@ -631,6 +631,11 @@
         });
         hls.on(Hls.Events.ERROR, (event, data) => {
           if (data.fatal) {
+            const status = data.response?.code;
+            if (status === 401 || status === 403) {
+              showOsd(`NGUỒN PHÁT TỪ CHỐI TRUY CẬP (HTTP ${status})`, 15000);
+              return;
+            }
             switch (data.type) {
               case Hls.ErrorTypes.NETWORK_ERROR:
                 showOsd('MẠNG YẾU — ĐANG TỰ ĐỘNG NỐI LẠI...');

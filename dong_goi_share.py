@@ -2,7 +2,8 @@ import zipfile
 from pathlib import Path
 
 BASE_DIR = Path(__file__).parent.resolve()
-OUTPUT_ZIP = BASE_DIR / "WebVideoCast_Studio_v3.1_Share.zip"
+RELEASE_DIR_NAME = "WebVideoCast_Studio_v3.2"
+OUTPUT_ZIP = BASE_DIR / f"{RELEASE_DIR_NAME}_Share.zip"
 
 FILES_TO_INCLUDE = [
     "server.py",
@@ -12,6 +13,7 @@ FILES_TO_INCLUDE = [
     "run_cast_studio.bat",
     "HUONG_DAN_SU_DUNG.txt",
     "README.md",
+    "dong_goi_share.py",
     "static/index.html",
     "static/tv.html",
     "chrome_extension/manifest.json",
@@ -26,7 +28,7 @@ def build_share_zip(target_path: Path = OUTPUT_ZIP) -> Path:
         for rel_path in FILES_TO_INCLUDE:
             full_path = BASE_DIR / rel_path
             if full_path.exists():
-                arcname = f"WebVideoCast_Studio_v3.1/{rel_path}"
+                arcname = f"{RELEASE_DIR_NAME}/{rel_path}"
                 zf.write(full_path, arcname=arcname)
     return target_path
 
