@@ -8,6 +8,7 @@ wvc.apk
 *.zip
 *.log
 .env
+.wvc-lg-volume.json
 build/
 dist/
 *.spec

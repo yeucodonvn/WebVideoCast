@@ -12,7 +12,7 @@ echo ======================================================================
 echo.
 
 :: Kiem tra nhanh neu chua cai thu vien thi tu cai luon
-python -c "import fastapi, uvicorn, httpx, yt_dlp" >nul 2>&1
+python -c "import fastapi, uvicorn, httpx, yt_dlp, aiowebostv" >nul 2>&1
 if %errorlevel% neq 0 (
     echo [!] Phat hien thieu thu vien Python. Dang tu dong cai dat...
     python -m pip install -r requirements.txt

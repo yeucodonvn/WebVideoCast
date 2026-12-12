@@ -1148,6 +1148,7 @@
             oninput="previewPlayerVolume(this.value)" onchange="setPlayerVolume(this.value)" />
           <button type="button" class="btn-secondary" id="volume-up" aria-label="Tăng âm lượng" onclick="stepPlayerVolume(5)" disabled>+</button>
           <output id="volume-value" for="volume-slider" title="Mức âm lượng phát trong WebVideoCast">—</output>
+          <small id="lg-volume-status" role="status"></small>
         </div>
         <button class="btn-secondary" onclick="sendCtrl('seek_rel', 15)">+15s ⏩</button>
         <button class="btn-secondary" id="btn-manual-skip-intro" style="color:#c4b5fd; border-color:rgba(139,92,246,0.45);" onclick="manualSkipIntroNow()" title="Tua nhanh qua đoạn giới thiệu đầu phim">⏩ Qua Intro</button>
@@ -2840,14 +2841,66 @@
     let confirmedVolume = 100;
     let pendingVolume = null;
     let volumeRequestRunning = false;
+    let lgVolumeAvailable = false;
+    let lgVolumeRequestRunning = false;
+    let lgVolumeAddress = null;
 
     function previewPlayerVolume(percent) {
       document.getElementById('volume-value').textContent = `${percent}%`;
-      document.getElementById('volume-down').disabled = Number(percent) <= 0;
-      document.getElementById('volume-up').disabled = Number(percent) >= 100;
+      updateVolumeButtons(percent);
+    }
+
+    function updateVolumeButtons(percent) {
+      const slider = document.getElementById('volume-slider');
+      const down = document.getElementById('volume-down');
+      const up = document.getElementById('volume-up');
+      down.disabled = lgVolumeAvailable ? lgVolumeRequestRunning : slider.disabled || Number(percent) <= 0;
+      up.disabled = lgVolumeAvailable ? lgVolumeRequestRunning : slider.disabled || Number(percent) >= 100;
+      down.title = lgVolumeAvailable ? 'Giảm trực tiếp trên LG' : 'Giảm âm lượng phát';
+      up.title = lgVolumeAvailable ? 'Tăng trực tiếp trên LG' : 'Tăng âm lượng phát';
+    }
+
+    async function syncLgVolumeButtons(tvs) {
+      const tv = tvs.length === 1 ? tvs[0] : null;
+      const address = tv?.protocol === 'wvc-native' && /^(LG |\[LG\])/i.test(tv.label) ? tv.ip : null;
+      if (address === lgVolumeAddress) return;
+      lgVolumeAddress = address;
+      lgVolumeAvailable = false;
+      document.getElementById('lg-volume-status').textContent = '';
+      updateVolumeButtons(document.getElementById('volume-slider').value);
+      if (!address) return;
+      try {
+        const result = await playlistRequest('/api/lg-volume');
+        if (address !== lgVolumeAddress) return;
+        lgVolumeAvailable = result.available;
+        updateVolumeButtons(document.getElementById('volume-slider').value);
+      } catch {
+        // An older server still supports the playback-volume slider.
+      }
+    }
+
+    async function stepLgVolume(direction) {
+      if (lgVolumeRequestRunning) return;
+      lgVolumeRequestRunning = true;
+      const slider = document.getElementById('volume-slider');
+      const status = document.getElementById('lg-volume-status');
+      status.textContent = 'Đang gửi lệnh LG. Nếu TV hỏi, hãy chọn Cho phép.';
+      updateVolumeButtons(slider.value);
+      try {
+        await playlistRequest('/api/lg-volume/step', 'POST', { direction });
+        status.textContent = '';
+      } catch (error) {
+        status.textContent = error.message;
+      } finally {
+        lgVolumeRequestRunning = false;
+        updateVolumeButtons(slider.value);
+      }
     }
 
     function stepPlayerVolume(delta) {
+      if (lgVolumeAvailable) {
+        return stepLgVolume(delta > 0 ? 'up' : 'down');
+      }
       const slider = document.getElementById('volume-slider');
       if (slider.disabled) return;
       const current = Number(slider.value);
@@ -3034,6 +3087,7 @@
         }
       });
       const unique = Object.values(byIp);
+      syncLgVolumeButtons(unique);
       const el = document.getElementById('tv-count');
       if (unique.length === 0) {
         el.textContent = '0 TV đang kết nối';

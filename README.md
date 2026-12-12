@@ -19,7 +19,7 @@ Bộ công cụ phát video, danh sách nhạc/phim YouTube lặp lại, luồng
 - **🔴 Phòng Giải Trí YouTube & Danh Sách Phát Lặp Lại (Jukebox):**
   - Tìm kiếm trực tiếp video/nhạc/phim trên YouTube, xem thời lượng & ảnh đại diện rõ nét.
   - Phát YouTube Mix riêng, tạo playlist có tên và thêm bài từ tìm kiếm hoặc danh sách đang phát.
-  - Mở hàng đợi từ thanh player để chọn bài, bỏ bài hoặc dọn phiên nghe. Chỉnh âm lượng phát bằng thanh trượt hoặc nút **−/+**.
+  - Mở hàng đợi từ thanh player để chọn bài, bỏ bài hoặc dọn phiên nghe. Thanh trượt chỉnh âm lượng phát. Khi chỉ kết nối một LG webOS, nút **−/+** gửi lệnh tăng, giảm trực tiếp tới TV. Chọn **Cho phép** trên TV nếu LG yêu cầu ghép nối lần đầu.
   - Tạo danh sách phát chung, hỗ trợ chế độ **Lặp lại cả danh sách (`Loop All`)**, **Lặp lại 1 bài (`Loop One`)**, **Tự động chuyển tập (`Auto-Next`)**, và lưu/nạp nhiều danh sách phát yêu thích.
   - Bộ đệm proxy phân mảnh (`Bounded Byte-Range Proxy`) kèm nhân giải mã `Node.js` tích hợp sẵn bên trong `.exe` giúp vượt lỗi `403 Forbidden` của YouTube khi phát trên Smart TV.
 - **🎬 Bóc Tách Phim Web (`.m3u8` / `.mp4`) & Tự Động Nhận Diện Danh Sách Tập:**

@@ -143,6 +143,7 @@ def format_resolution_badge(width: int, height: int) -> str:
 import sys
 import threading
 import webbrowser
+import ipaddress
 from contextlib import asynccontextmanager
 
 try:
@@ -173,6 +174,8 @@ async def _app_lifespan(app_instance: FastAPI):
         yield
     finally:
         clock_task.cancel()
+        if state.lg_volume_client is not None:
+            await state.lg_volume_client.disconnect()
         await close_shared_http_client()
 
 
@@ -323,6 +326,8 @@ class CastState:
         self.preferred_height: int = 1080
         self.last_auto_next_ts: float = 0.0
         self.private_queue: Optional[Dict[str, Any]] = None
+        self.lg_volume_client = None
+        self.lg_volume_lock = asyncio.Lock()
         self.max_position_reached: float = 0.0
         self.sniffing_yt_urls: set = set()
         self.yt_stream_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -6046,6 +6051,72 @@ async def remote_control_tv(payload: Dict[str, Any]):
         wvc_command=wvc_cmd,
     )
     return {"status": "ok", "command": cmd, "value": value}
+
+
+def connected_lg_volume_target() -> Optional[str]:
+    devices = state.get_active_tvs()
+    addresses = {tv.get("ip") for tv in devices}
+    if len(addresses) != 1 or not any(
+        tv.get("protocol") == "wvc-native" and tv.get("label", "").upper().startswith(("LG ", "[LG]"))
+        for tv in devices
+    ):
+        return None
+    try:
+        address = ipaddress.ip_address(next(iter(addresses)))
+    except ValueError:
+        return None
+    if address.is_private and not (address.is_loopback or address.is_unspecified or address.is_multicast):
+        return str(address)
+    return None
+
+
+@app.get("/api/lg-volume")
+async def get_lg_volume():
+    host = connected_lg_volume_target()
+    client = state.lg_volume_client
+    volume = client.tv_state.volume if host and client is not None and client.host == host and client.is_connected() else None
+    return {"available": host is not None, "volume": volume}
+
+
+@app.post("/api/lg-volume/step")
+async def step_lg_volume(payload: Dict[str, Any]):
+    from aiowebostv import WebOsClient, WebOsTvError
+
+    direction = payload.get("direction")
+    if direction not in ("up", "down"):
+        raise HTTPException(status_code=400, detail="Chọn tăng hoặc giảm âm lượng.")
+    async with state.lg_volume_lock:
+        host = connected_lg_volume_target()
+        if host is None:
+            raise HTTPException(status_code=409, detail="Hãy kết nối một TV LG để chỉnh âm lượng trực tiếp.")
+        key_file = BASE_DIR / ".wvc-lg-volume.json"
+        client = state.lg_volume_client
+        try:
+            if client is None or client.host != host:
+                if client is not None:
+                    await client.disconnect()
+                keys = json.loads(key_file.read_text(encoding="utf-8")) if key_file.is_file() else {}
+                client = WebOsClient(host, client_key=keys.get(host))
+                state.lg_volume_client = client
+            if not await asyncio.wait_for(client.connect(), timeout=45):
+                raise HTTPException(status_code=502, detail="Chưa kết nối được với TV LG.")
+            if client.client_key:
+                keys = json.loads(key_file.read_text(encoding="utf-8")) if key_file.is_file() else {}
+                if keys.get(host) != client.client_key:
+                    keys[host] = client.client_key
+                    key_file.write_text(json.dumps(keys), encoding="utf-8")
+            if direction == "up":
+                await client.volume_up()
+            else:
+                await client.volume_down()
+            return {"status": "ok", "volume": client.tv_state.volume}
+        except (WebOsTvError, OSError, ValueError, TimeoutError) as exc:
+            if client is not None:
+                await client.disconnect()
+            raise HTTPException(
+                status_code=502,
+                detail="LG chưa nhận lệnh âm lượng. Nếu TV hiện yêu cầu kết nối, hãy chọn Cho phép rồi thử lại.",
+            ) from exc
 
 
 async def register_sniffed_subtitle(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
